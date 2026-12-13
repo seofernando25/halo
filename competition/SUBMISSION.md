@@ -9,10 +9,13 @@
 - Best-use tracks: modal
 - Team lead: @seofernando25
 - Branch of the public fork that holds the final code: sub/opt-gemma
+- Writeup: https://stcquant.ohrats.party/
 
 ## What changed and why
 
 We added `halo/data/preprocessed/fast_text.py` and wired opt-in fast-path dispatch in `halo/data/sources/loading.py`, `halo/data/preprocessed/tokenization.py`, `halo/data/preprocessed/preparation.py`, `halo/data/preprocessed/prepare_dataset_tool.py`, and `halo/data/pipeline/coordinated_map.py`. For string text columns on single-rank runs, it uses memory-mapped Parquet loading, probe-verified zero-copy Arrow to Rust `gigatoken` batch encoding, multi-threaded flat array assembly, and single-integer bitmask Best-Fit Decreasing (BFD) packing. This cuts CPU tokenization time sharply across model families while preserving bit-exact outputs and falling back cleanly when equivalence probes do not match.
+
+Alongside the verified tokenization speedup, we include an opt-in STCQuant KV-cache hook in `halo/inference/kv_cache.py` (tested in `tests/cpu/inference/test_cstar_kv_cache.py`) supporting `STCQuant2SymCodec` warp-tiled FlashDecode, zero-rANS `STCQuantTurboCodec`, and optional affine-norm-preserving key scaling via `HALO_KV_CACHE_MODE=stcquant` or `HALO_KV_CACHE_MODE=stcquant-turbo`; it is disabled by default with zero effect on stock KV caching or tokenization.
 
 ## Result
 
