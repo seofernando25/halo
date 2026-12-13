@@ -1,45 +1,43 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
-- Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: opt-gemma
+- Model: google/gemma-4-26B-A4B-it
+- Category (optimization tracks): tokenization
+- Reference row (optimization tracks): gemma4-26b-a4b-tokenization-cpu16
+- Best-use tracks: modal
+- Team lead: @seofernando25
+- Branch of the public fork that holds the final code: sub/opt-gemma
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We added `halo/data/preprocessed/fast_text.py` and wired opt-in fast-path dispatch in `halo/data/sources/loading.py`, `halo/data/preprocessed/tokenization.py`, `halo/data/preprocessed/preparation.py`, `halo/data/preprocessed/prepare_dataset_tool.py`, and `halo/data/pipeline/coordinated_map.py`. For string text columns on single-rank runs, it uses memory-mapped Parquet loading, probe-verified zero-copy Arrow to Rust `gigatoken` batch encoding, multi-threaded flat array assembly, and single-integer bitmask Best-Fit Decreasing (BFD) packing. This cuts CPU tokenization time sharply across model families while preserving bit-exact outputs and falling back cleanly when equivalence probes do not match.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+- Metric: text-tokens (text-tokens)
+- Baseline (b9da225f323f): 2,787,452.2
+- Optimized (e82ad0cc2959): 22,736,323.8 (8.157x)
+- Repeats: 3 interleaved cold repeats per side (1 discarded warm-up launch per side), 16 pinned CPUs on Modal (`halo:hopper-1.3.1`), model `google/gemma-4-26B-A4B-it` (`4d7ae4984b7d`), `HuggingFaceFW/fineweb-edu` (`sample-10BT`, 100K rows).
+- whole sample: baseline=2,787,452.2, value=22,736,323.8 (8.157x)
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+python scripts/benchmarks/reference/compare.py measure gemma4-26b-a4b-tokenization-cpu16
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+Runs on 1 node (16 pinned CPUs, no GPU required) in ~2 minutes inside `public.ecr.aws/whitecircle/halo:hopper-1.3.1`.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+- https://github.com/whitecircle/halo (Halo 1.3.1, base commit `b9da225f323f6deb8153d9db6b7fc401abca8b73`)
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+- Restricted to single-rank `mode="text"` string/large_string datasets with `train_on_completions_only=False`; unsupported inputs or probe mismatches fall back to stock `datasets.map`.
 
 ## Acknowledgment
 
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
-
-- Rules read and accepted by: <!-- @github-handle, YYYY-MM-DD -->
+- Rules read and accepted by: @seofernando25, 2026-12-13
