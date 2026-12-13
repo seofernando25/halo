@@ -5,6 +5,7 @@ import os
 import pickle
 from collections.abc import Mapping
 
+import pyarrow.parquet as pq
 from datasets import Dataset, DatasetDict, concatenate_datasets, load_dataset, load_from_disk
 
 from halo.data.pipeline.coordinated_map import datasets_cache_dir, run_load_rank_first
@@ -90,6 +91,11 @@ def load_dataset_from_source(path: str) -> Dataset | DatasetDict:
         if is_global_main_process():
             logger.info(f"Loading dataset from local {'file' if builder else 'path'}: {key}")
         try:
+            if builder == "parquet" and isinstance(key, str) and os.path.isfile(key):
+                st = os.stat(key)
+                fp = hashlib.md5(f"{os.path.abspath(key)}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()[:16]
+                tbl = pq.read_table(key, use_threads=True, memory_map=True)
+                return DatasetDict({"train": Dataset(tbl, fingerprint=fp)})
             if builder is not None:
                 return load_dataset(builder, data_files=key, keep_in_memory=False)
             return load_from_disk(key, keep_in_memory=False)

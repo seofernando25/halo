@@ -1,6 +1,7 @@
 """The offline preparation tool's run around the bake, behind ``scripts/before_training/prepare_dataset.py``:
 arguments, input, staging and the publish to a local path, S3 or the Hub."""
 
+import concurrent.futures
 import contextlib
 import hashlib
 import logging
@@ -344,8 +345,15 @@ def run_dataset_preparation(args: PrepareDatasetArguments, config: Preprocessing
             staged = stage_local_output(destination, args.overwrite)
         else:
             staged = stage_remote_output(output_type, output_key, scratch, args)
-        tokenizer_or_processor = load_vlm_processor(config) if config.is_vlm else load_tokenizer(config)
-        dataset = load_input_dataset(args)
+        if not config.is_vlm:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_tok = pool.submit(load_tokenizer, config)
+                f_ds = pool.submit(load_input_dataset, args)
+                tokenizer_or_processor = f_tok.result()
+                dataset = f_ds.result()
+        else:
+            tokenizer_or_processor = load_vlm_processor(config)
+            dataset = load_input_dataset(args)
         require_declared_columns(dataset, config, args.input)
         try:
             bake(dataset, tokenizer_or_processor, config, staged, scratch)

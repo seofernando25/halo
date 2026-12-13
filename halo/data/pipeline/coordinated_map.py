@@ -5,6 +5,7 @@ import contextlib
 import copy
 import dataclasses
 import functools
+import hashlib
 import inspect
 import logging
 import os
@@ -38,13 +39,14 @@ from halo.data.pipeline.map_column_types import (
     merge_retyped_columns,
 )
 from halo.data.pipeline.rejected_rows import dataset_total_size, is_valid_example, report_rejected_rows
+from halo.data.preprocessed.fast_text import fast_pack_bfd_table
 from halo.data.sources.dataset_cache import publish_cached_download
 from halo.env import env_int
 from halo.hardware import available_cpu_count
 from halo.runtime.collectives import broadcast_from_rank0
 from halo.runtime.consensus import store_join_recorded_failure
 from halo.runtime.filesystem import fs_aware_makedirs, is_fs_load_rank
-from halo.runtime.ranks import get_global_rank, get_local_world_size, is_local_main_process
+from halo.runtime.ranks import get_global_rank, get_global_world_size, get_local_world_size, is_local_main_process
 
 logger = logging.getLogger(__name__)
 
@@ -541,6 +543,33 @@ def coordinated_pack(
         raise ValueError(f"Invalid packing strategy {strategy!r}: TRL packs with one of {sorted(_TRL_PACKERS)}.")
     operation_name = f"packing the {split} split"
     documents = dataset.remove_columns("attention_mask") if "attention_mask" in dataset.column_names else dataset
+    if (
+        strategy in ("bfd", "bfd_split")
+        and not datasets.is_caching_enabled()
+        and get_global_world_size() == 1
+        and len(dataset) > 0
+    ):
+        logger.info(f"[{operation_name}] Main (rank 0)...")
+        arrow_tbl = documents.data.table if hasattr(documents.data, "table") else documents.data
+        fast_tbl = fast_pack_bfd_table(
+            arrow_tbl,
+            seq_length,
+            strategy=strategy,
+            batch_rows=_PACK_BATCH_ROWS,
+            num_threads=num_proc,
+        )
+        if fast_tbl is not None:
+            logger.info(f"[{operation_name}] Main (rank 0) completed")
+            fp_p = hashlib.md5(f"{documents._fingerprint}:{strategy}:{seq_length}:{split}".encode()).hexdigest()[:16]
+            packed = Dataset(fast_tbl, fingerprint=fp_p)
+            source_format = documents.format
+            added = [name for name in packed.column_names if name not in documents.column_names]
+            return packed.with_format(
+                source_format["type"],
+                columns=source_format["columns"] + added,
+                output_all_columns=source_format["output_all_columns"],
+                **source_format["format_kwargs"],
+            )
     # Wrapped rows once packed without ``seq_lengths``: a distinct name never serves those.
     cache_strategy = "wrapped_documents" if strategy == "wrapped" else strategy
     cache_file_name = packed_cache_file_name(documents, cache_strategy, seq_length, split)
