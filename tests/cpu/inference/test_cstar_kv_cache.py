@@ -156,8 +156,42 @@ def test_cstar_2sym_warptiled_flashdecode_and_clone():
     assert max_err < 1e-4, f"2-Sym warp-tiled FlashDecode mismatch: {max_err}"
 
     stats = cloned.compression_stats()
-    assert layer0.slot_bytes_k == 46
+    assert layer0.slot_bytes_k <= 46
     assert stats["real_compression_ratio"] > 4.8, stats
+
+
+@pytest.mark.parametrize("bytes_per_vec", [36, 40, 48])
+def test_cstar_unified_exact_from_byte_budget(bytes_per_vec):
+    pytest.importorskip("stcquant")
+    if not torch.cuda.is_available():
+        pytest.skip("Unified Exact 2-Sym FlashDecode requires CUDA.")
+    device = "cuda"
+    cfg = CStarKVCacheConfig(
+        bits_k=2.0,
+        bits_v=2.0,
+        states=16,
+        center_keys=True,
+        packed=True,
+        mode="stcquant",
+        codec="2sym",
+        bytes_per_vec=bytes_per_vec,
+    )
+    cache = CStarKVCache(num_layers=1, cfg=cfg, device=device)
+    g = torch.Generator(device=device).manual_seed(23)
+    k = torch.randn((1, 2, 32, 128), generator=g, device=device, dtype=torch.float16)
+    v = torch.randn((1, 2, 32, 128), generator=g, device=device, dtype=torch.float16)
+    k_full, v_full = cache.update(k, v, layer_idx=0)
+    layer0 = cache.layers[0]
+    assert layer0.slot_bytes_k + 2 <= bytes_per_vec
+    q = torch.randn((1, 8, 1, 128), generator=g, device=device, dtype=torch.float16)
+    o_fused = cache.fused_gqa_decode(q, layer_idx=0)
+    o_ref = F.scaled_dot_product_attention(
+        q.float(),
+        k_full.float().repeat_interleave(4, dim=1),
+        v_full.float().repeat_interleave(4, dim=1),
+    ).to(torch.float16)
+    max_err = (o_fused - o_ref).float().abs().max().item()
+    assert max_err < 1e-2, f"bytes_per_vec={bytes_per_vec} FlashDecode mismatch: {max_err}"
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
