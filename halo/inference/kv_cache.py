@@ -63,6 +63,7 @@ class CStarKVCacheConfig:
     preserve_key_norm: bool = False
     antipodal: bool = True
     gap_tol: float = 0.01
+    bytes_per_vec: int | None = None
 
     def __post_init__(self) -> None:
         if self.mode not in _VALID_MODES:
@@ -73,6 +74,8 @@ class CStarKVCacheConfig:
             raise ValueError(
                 f"Unsupported STCQuant trellis states={self.states}; expected one of {sorted(_STATES_TO_NU)}."
             )
+        if self.bytes_per_vec is not None and (self.bytes_per_vec < 12 or self.bytes_per_vec % 2 != 0):
+            raise ValueError(f"bytes_per_vec must be an even integer >= 12, got {self.bytes_per_vec}.")
         if self.mode == "stcquant-turbo" and self.states not in (16, 64):
             raise ValueError(
                 f"STCQuantTurboCodec requires states in {{16, 64}} (nu in {{4, 6}}), got states={self.states}."
@@ -186,7 +189,7 @@ def _decode_2sym_u16_to_float(codec: Any, slots_u16: torch.Tensor, scales: torch
             x = f_val * (x >> q_bits) + (sl - c_val)
             need = x < l_val
             ptr = torch.where(need, ptr - 1, ptr)
-            w16 = flat[ar, hdr + ptr.clamp(min=0)].to(torch.int64)
+            w16 = flat[ar, hdr + ptr.clamp(0, codec.slot_u16 - hdr - 1)].to(torch.int64)
             x = torch.where(need, (x << 16) | w16, x)
             ms.append(m0)
             ms.append(m1)
@@ -348,24 +351,31 @@ class CStarKVLayer(DynamicLayer):
         return codec
 
     def _get_cstar_codec(self, dim: int, rate: float, device: torch.device) -> tuple[str, Any]:
-        key = ("cstar", self.cfg.codec, dim, float(rate), self.cfg.nu, str(device))
+        key = ("cstar", self.cfg.codec, dim, float(rate), self.cfg.bytes_per_vec, self.cfg.nu, str(device))
         cached = self._codec_cache.get(key)
         if cached is not None:
             return cached
 
-        want_2sym = self.cfg.codec == "2sym" or (
-            self.cfg.codec == "auto" and rate <= 2.5 and dim % 8 == 0 and self._codec_2sym_cls is not None
+        want_2sym = (
+            self.cfg.bytes_per_vec is not None
+            or self.cfg.codec == "2sym"
+            or (self.cfg.codec == "auto" and rate <= 2.5 and dim % 8 == 0 and self._codec_2sym_cls is not None)
         )
         if want_2sym:
             if self._codec_2sym_cls is None:
                 raise ImportError("STCQuant2SymCodec is unavailable in the installed stcquant package.")
             try:
-                codec = self._codec_2sym_cls(D=dim, rate_bpe=rate, nu=self.cfg.nu, device=str(device))
+                if self.cfg.bytes_per_vec is not None and hasattr(self._codec_2sym_cls, "from_byte_budget"):
+                    codec = self._codec_2sym_cls.from_byte_budget(
+                        D=dim, bytes_per_vec=int(self.cfg.bytes_per_vec), nu=self.cfg.nu, device=str(device)
+                    )
+                else:
+                    codec = self._codec_2sym_cls(D=dim, rate_bpe=rate, nu=self.cfg.nu, device=str(device))
                 pair = ("2sym", codec)
                 self._codec_cache[key] = pair
                 return pair
             except ValueError:
-                if self.cfg.codec == "2sym":
+                if self.cfg.codec == "2sym" or self.cfg.bytes_per_vec is not None:
                     raise
 
         k_max, _ = self._find_kmax_fn(dim, rate)
@@ -410,6 +420,11 @@ class CStarKVLayer(DynamicLayer):
                 y, rate, codec, mu=0.0, tol_delta=self.cfg.tol_delta
             )
             return kind, slots, scales, int(codec.slot_bytes)
+
+        if kind == "2sym" and k_rot is None and y_flat.is_cuda and hasattr(codec, "encode_rotated_fast"):
+            tiles_wt, scales_fp16 = codec.encode_rotated_fast(y_flat, antipodal=self.cfg.antipodal)
+            slots_flat = tiles_wt.transpose(1, 2).reshape(-1, codec.slot_u16)[:n_vecs].contiguous()
+            return kind, slots_flat.reshape(*lead, codec.slot_u16), scales_fp16.reshape(*lead), int(codec.slot_bytes)
 
         k_max = int(codec.K_max)
         chunk = self._quantizer._auto_chunk(n_vecs, dim)
@@ -884,11 +899,11 @@ def resolve_kv_cache_config_from_env() -> CStarKVCacheConfig | None:
         default_codec = "auto"
         default_bits = 4.0
         default_states = 64
-    elif raw_mode == "stcquant-2sym":
+    elif raw_mode in ("stcquant-2sym", "stcquant-exact"):
         mode = "stcquant"
         default_codec = "2sym"
         default_bits = 2.0
-        default_states = 64
+        default_states = 16 if raw_mode == "stcquant-exact" else 64
     elif raw_mode in ("stcquant-turbo", "turbo"):
         mode = "stcquant-turbo"
         default_codec = "auto"
@@ -910,6 +925,8 @@ def resolve_kv_cache_config_from_env() -> CStarKVCacheConfig | None:
     codec = (env_str("HALO_KV_CACHE_CODEC", default_codec) or default_codec).strip().lower()
     preserve_key_norm = env_flag("HALO_KV_CACHE_PRESERVE_KEY_NORM", False)
     antipodal = env_flag("HALO_KV_CACHE_ANTIPODAL", True)
+    raw_bpv = env_int("HALO_KV_CACHE_BYTES_PER_VEC", 0)
+    bytes_per_vec = raw_bpv if raw_bpv > 0 else None
     return CStarKVCacheConfig(
         bits_k=bits_k,
         bits_v=bits_v,
@@ -921,6 +938,7 @@ def resolve_kv_cache_config_from_env() -> CStarKVCacheConfig | None:
         codec=codec,
         preserve_key_norm=preserve_key_norm,
         antipodal=antipodal,
+        bytes_per_vec=bytes_per_vec,
     )
 
 
