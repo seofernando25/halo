@@ -31,7 +31,7 @@ optimization:
   dataset: "HuggingFaceFW/fineweb-edu"
   subset: "sample-10BT"
   dataset_reason: ""
-  post: ""
+  post: "https://x.com/ohratsparty/status/2132345210877473048"
 
 finetune:
   checkpoint: ""
@@ -46,18 +46,20 @@ finetune:
 
 partner:
   used: "Modal for 3-repeat 16-vCPU reference comparison runs on public.ecr.aws/whitecircle/halo:hopper-1.3.1"
-  url: "https://stcquant.ohrats.party/"
+  url: "https://huggingface.co/spaces/seofer/halo-stcquant-writeup"
   video: ""
 
 final_review: true
-trajectories: []
+trajectories:
+  - "https://huggingface.co/datasets/seofer/halo-stcquant-trajectories/resolve/main/trajectories.tar.gz"
 builds_on:
   - "https://github.com/whitecircle/halo"
-writeup: "https://stcquant.ohrats.party/"
+writeup: "https://huggingface.co/spaces/seofer/halo-stcquant-writeup"
 artifacts:
   - "competition/artifacts/inkling2-small-tokenization-cpu16_result.json"
 agents:
-  - {name: "Claude / Gemini CLI", model: "gemini-2.5"}
+  - {name: "Claude Code", model: "claude-opus-4-6"}
+  - {name: "Antigravity CLI", model: "gemini"}
 notes: "Measured on Modal with 16 pinned CPUs across 3 interleaved cold repeats per side against base_commit b9da225f323f6deb8153d9db6b7fc401abca8b73."
 limitations: "Applies to single-rank mode=\"text\" string datasets with train_on_completions_only=False; automatically falls back to stock datasets.map if tokenizer equivalence probes fail."
 extra:
