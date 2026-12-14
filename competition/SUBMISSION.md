@@ -9,7 +9,7 @@
 - Best-use tracks: modal
 - Team lead: @seofernando25
 - Branch of the public fork that holds the final code: sub/opt-gpt-oss
-- Writeup: https://stcquant.ohrats.party/
+- Writeup: https://huggingface.co/spaces/seofer/halo-stcquant-writeup
 
 ## What changed and why
 
